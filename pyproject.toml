@@ -4,19 +4,19 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hgtitrmanifree"
-version = "1.0.0"
+version = "1.1.0"
 description = "Host-guest titration simulation, global fitting and uncertainty analysis (free-component manifold, exact speciation, VARPRO, NUTS)"
 readme = "README.md"
-license = { text = "GLP-3.0" }
+license = { text = "GPL-3.0" }
 authors = [{ name = "Arash Mirzahosseini" }]
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.24", "scipy>=1.11", "pandas>=2.0"]
+dependencies = ["numpy>=1.24", "scipy>=1.11", "pandas>=2.0", "joblib>=1.3"]
 
 [project.optional-dependencies]
 bayes = ["jax>=0.4.30", "numpyro>=0.15"]
 plot = ["matplotlib>=3.7"]
-bench = ["jax>=0.4.30", "numpyro>=0.15", "matplotlib>=3.7", "musketeer>=1.10"]
-dev = ["pytest>=7"]
+bench = ["jax>=0.4.30", "numpyro>=0.15", "matplotlib>=3.7", "musketeer>=1.10", "joblib>=1.3", "mpmath>=1.3"]
+dev = ["pytest>=7", "mpmath>=1.3"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

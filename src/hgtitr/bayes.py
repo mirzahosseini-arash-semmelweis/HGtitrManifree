@@ -115,22 +115,48 @@ def _build(fitres: FitResult, treatment: str, prior_scale: float, bounds, sigma_
 def sample_posterior(fitres: FitResult, treatment: str = "marginal", num_warmup: int = 1000,
                      num_samples: int = 2000, num_chains: int = 4, seed: int = 0, prior_scale: float = 10.0,
                      bounds=(-2.0, 18.0), sigma_span: float = 100.0, progress: bool = False,
-                     target_accept: float = 0.9) -> Posterior:
-    """Run NUTS from the deterministic optimum."""
+                     target_accept: float = 0.9, init_values=None) -> Posterior:
+    """Run NUTS.
+
+    By default every chain starts at the deterministic optimum.  ``init_values`` (a list of
+    dicts, one per chain, e.g. ``[{"logbeta": [5.0, 9.4]}, {"logbeta": [2.0, 7.0]}]``) starts
+    each chain at its own point instead (dispersed initialisation); keys not given are taken
+    from the optimum.  ``prior_scale`` sets the Gaussian response prior,
+    tau_q = prior_scale * max_p |R_hat[p, q]| (in signal units per M).
+    """
     model_fn, init = _build(fitres, treatment, prior_scale, bounds, sigma_span)
-    kernel = NUTS(model_fn, init_strategy=init_to_value(values=init), target_accept_prob=target_accept,
-                  dense_mass=True)
-    mcmc = MCMC(kernel, num_warmup=num_warmup, num_samples=num_samples, num_chains=num_chains,
-                chain_method="sequential", progress_bar=progress)
     t0 = time.perf_counter()
-    mcmc.run(jax.random.PRNGKey(seed))
+    if init_values is None:
+        kernel = NUTS(model_fn, init_strategy=init_to_value(values=init), target_accept_prob=target_accept,
+                      dense_mass=True)
+        mcmc = MCMC(kernel, num_warmup=num_warmup, num_samples=num_samples, num_chains=num_chains,
+                    chain_method="sequential", progress_bar=progress)
+        mcmc.run(jax.random.PRNGKey(seed), extra_fields=("diverging",))
+        by_chain = mcmc.get_samples(group_by_chain=True)
+        div = np.asarray(mcmc.get_extra_fields(group_by_chain=True)["diverging"])
+    else:
+        chains, divs = [], []
+        for c, iv in enumerate(init_values):
+            vals = dict(init)
+            vals.update({k: jnp.asarray(v) for k, v in iv.items()})
+            kernel = NUTS(model_fn, init_strategy=init_to_value(values=vals), target_accept_prob=target_accept,
+                          dense_mass=True)
+            mcmc = MCMC(kernel, num_warmup=num_warmup, num_samples=num_samples, num_chains=1,
+                        progress_bar=progress)
+            mcmc.run(jax.random.PRNGKey(seed + 1000 * c), extra_fields=("diverging",))
+            chains.append(mcmc.get_samples(group_by_chain=True))
+            divs.append(np.asarray(mcmc.get_extra_fields(group_by_chain=True)["diverging"]))
+        by_chain = {k: jnp.concatenate([ch[k] for ch in chains], 0) for k in chains[0]}
+        div = np.concatenate(divs, 0)
     secs = time.perf_counter() - t0
-    samples = mcmc.get_samples()
-    summ = numpyro.diagnostics.summary(mcmc.get_samples(group_by_chain=True))
-    return Posterior({k: np.asarray(v) for k, v in samples.items()}, list(samples), secs, mcmc, summ)
+    samples = {k: np.asarray(v).reshape((-1,) + v.shape[2:]) for k, v in by_chain.items()}
+    summ = numpyro.diagnostics.summary(by_chain)
+    summ["_divergences"] = int(div.sum())
+    summ["_chains"] = {k: np.asarray(v) for k, v in by_chain.items()}
+    return Posterior(samples, list(samples), secs, mcmc, summ)
 
 
 def diagnostics(post: Posterior, name: str = "logbeta"):
     s = post.summary[name]
     return dict(r_hat=np.asarray(s["r_hat"]), n_eff=np.asarray(s["n_eff"]),
-                ess_per_s=np.asarray(s["n_eff"]) / post.seconds)
+                ess_per_s=np.asarray(s["n_eff"]) / post.seconds, divergences=post.summary.get("_divergences", 0))

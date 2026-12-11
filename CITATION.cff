@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "HGtitrManifree: host-guest titration simulation, fitting and uncertainty analysis"
+version: 1.1.0
+date-released: 2026-12-04
+license: GPL-3.0
+authors:
+  - family-names: Mirzahosseini
+    given-names: Arash
+  - family-names: Pálla
+    given-names: Tamás
+repository-code: "https://github.com/mirzahosseini-arash-semmelweis/HGtitrManifree"
+# doi: <Zenodo DOI of the v1.1.0 release>

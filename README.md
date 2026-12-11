@@ -4,7 +4,9 @@ Simulation, global fitting, model comparison and uncertainty analysis for
 two-component host–guest titrations, plus a full-spectrum model with
 occupancy-dependent spectral shifts.
 
-Version 1.0.0 replaces the numbered R scripts of the first submission
+Version 1.1.0 (see [CHANGELOG.md](CHANGELOG.md)) corrects the profile-likelihood
+routine and makes the speciation step numerically stable at the limits of the
+domain. Version 1.0.0 replaced the numbered R scripts of the first submission
 (kept unchanged in [`legacy_R/`](legacy_R/)). It is a pip-installable
 Python package with unit tests, a worked example, a reproduction script for
 the experimental analyses and the Supplementary benchmark suite.
@@ -12,8 +14,9 @@ the experimental analyses and the Supplementary benchmark suite.
 ## Install
 
 ```bash
-pip install -e ".[bayes,dev]"      # core needs numpy/scipy/pandas; [bayes] adds jax + numpyro
-pytest -q                          # 19 tests (MCMC test: HGTITR_SLOW=1)
+pip install -e ".[bayes,dev]"      # core needs numpy/scipy/pandas/joblib; [bayes] adds jax + numpyro
+# exact environment of the published results: pip install -r requirements-lock.txt
+pytest -q                          # 30 tests (MCMC test: HGTITR_SLOW=1)
 python examples/quickstart.py      # simulate -> fit -> AICc -> profile CI -> NUTS
 ```
 
@@ -22,13 +25,13 @@ python examples/quickstart.py      # simulate -> fit -> AICc -> profile CI -> NU
 | Module | Content |
 |---|---|
 | `hgtitr.model` | `Model(["H1G1", "H1G2", "H2G1", "H1G1a", ...])`: stoichiometry parsed from labels; suffixes give same-stoichiometry states |
-| `hgtitr.speciation` | **Exact inverse map** (totals → free): Newton's method with Armijo backtracking on the strictly convex potential F(x) = Σ β_j exp(s_j·x) − T·x. It converges globally from any start, is vectorised over points and solves 30 points in about 1 ms |
+| `hgtitr.speciation` | **Exact inverse map** (totals → free): Newton's method with Armijo backtracking on the strictly convex potential F(x) = Σ β_j exp(s_j·x) − T·x. Globally convergent in exact arithmetic; the Newton step is computed without cancellation (Cauchy–Binet expansion of the 2×2 determinant and adjugate), and convergence requires a relative mass-balance residual < 1e-12 and a Newton step < 1e-13. Verified against 50-digit solutions for log β in [−2, 18] and totals 1 nM–0.1 M. Vectorised; about 1 ms per 30-point titration |
 | `hgtitr.jax_speciation` | The same solver in JAX, with derivatives from the implicit-function theorem (exact and cheap) for NUTS |
 | `hgtitr.forward` | **Free-component manifold** (the original idea): explicit forward map (h, g) → (H_T, G_T, C, signal); faithful port of the legacy thin-plate-spline emulator (`tps_species`, `tps_signal`) so that its error can be measured; `sensitivity_map`, which gives exact ∂signal/∂log β over the whole (H_T, G_T) plane with no inverse solve, for experiment design |
 | `hgtitr.observables` | Linear observation models: additive intensity (UV-vis, CD, fluorescence) and **fast-exchange NMR shifts** δ_obs = Σ a_j[S_j]δ_j / H_T (or / G_T) |
-| `hgtitr.fit` | Global fitting of any number of titrations and channels with shared constants; `method="varpro"` (responses profiled by linear least squares), `"full"` (responses explicit, legacy) or `"varpro_nm"` (derivative-free); multistart; ML per-channel noise; optional stock-concentration nuisance factors (errors in variables); Gauss–Newton covariance from the projected Jacobian; AIC/AICc/BIC; profile-likelihood CIs; residual and parametric bootstrap |
-| `hgtitr.bayes` | NUTS (NumPyro) from the optimum. Response treatments: `explicit` (legacy joint posterior), `marginal` (responses integrated out analytically), `eiv` (marginal plus priors on stock-concentration factors) |
-| `hgtitr.spectral` | Full-spectrum model with B-spline species spectra and shifts Δλ_ij = q_i Δλ_max,j. **q is defined explicitly** (`bound_host`: fraction of host bound; `saturation`: legacy definition, identical for 1:1). iid or AR(1) noise (feasible GLS); synthetic band generator |
+| `hgtitr.fit` | Global fitting of any number of titrations and channels with shared constants; `method="varpro"` (responses profiled by linear least squares), `"full"` (responses explicit, legacy) or `"varpro_nm"` (derivative-free); multistart; ML per-channel noise; optional stock-concentration nuisance factors (errors in variables); Gauss–Newton covariance from the projected Jacobian; AIC/AICc/BIC; profile-likelihood CIs (noise re-estimated at every point; ends reported as bounded / unbounded / failed); residual and parametric bootstrap (whole residual rows) |
+| `hgtitr.bayes` | NUTS (NumPyro) from the optimum or from user-supplied dispersed starts (`init_values`); R-hat, ESS and divergences. Response treatments: `explicit` (legacy joint posterior), `marginal` (responses integrated out analytically), `eiv` (marginal plus priors on stock-concentration factors) |
+| `hgtitr.spectral` | Full-spectrum model with B-spline species spectra and shifts Δλ_ij = q_i Δλ_max,j. **q is defined explicitly** (`bound_host`: fraction of host bound; `saturation`: legacy definition, identical for 1:1). alternative shift laws `free_guest`, `total_guest`; `extra_states` (identifiable form of same-stoichiometry states: one constant, several spectral states); per-spectrum `baseline`; iid or AR(1) noise (feasible GLS iterated to convergence); synthetic band generator |
 
 ## Minimal use
 

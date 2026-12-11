@@ -12,7 +12,8 @@ established open-source tools available in Python:
 |---|---|---|
 | `bench_01_tps_accuracy.py` | Error of the legacy thin-plate-spline (TPS) manifold emulator against exact speciation, across stoichiometry, log K, c = K·H_T, grid density and `max_train`; effect on fitted constants | `results/bench01_*.csv` |
 | `bench_02_fit_bias_precision.py` | Bias, SD, RMSE, failure rate and wall time of TPS-legacy, exact-full, exact-VARPRO, Musketeer and Equilibrist on identical Monte Carlo datasets | `results/bench02_*.csv` |
-| `bench_03_uncertainty_coverage.py` | Coverage of nominal 95 % intervals: Wald, profile likelihood, bootstrap, NUTS (marginal / explicit responses), with and without unknown 3 % stock-concentration error (EIV) | `results/bench03_*.csv` |
+| `bench_03_uncertainty_coverage.py` | Coverage of nominal 95 % intervals on matched datasets: Wald, profile likelihood, bootstrap, NUTS (marginal; explicit responses for efficiency only), with and without unknown 3 % stock-concentration error (EIV); Wilson intervals, paired widths, unbounded/failed profile ends (v1.1.0: 100 NUTS datasets per condition) | `results/bench03_*.csv` |
+| `bench_03b_update.py` | Applies the v1.1.0 settings to v1.0.0 results without recomputing unchanged rows (same seeds). Work is saved per block of 40 datasets in `results/bench03b_parts/`; `SHARD=i/n` splits the blocks over processes and `MAX_BLOCKS=1` runs one block per process (bounds JAX memory). Results are aggregated once all blocks exist | `results/bench03_*.csv` |
 | `bench_04_spectral_shift.py` | Synthetic CD spectra with known band displacement vs fixed-spectrum 1:2: recovery of log K and Δλ; AIC/BIC model selection under AR(1) noise | `results/bench04_spectral.csv` |
 | `make_figures.py` | Summary tables and figures from the CSVs | `results/*.png`, `results/summary.md` |
 

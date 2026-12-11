@@ -23,7 +23,7 @@ def test_one_to_one_matches_quadratic(logK):
     HT = np.full(60, 1e-5)
     GT = np.logspace(-9, -2, 60)
     sp = solve_speciation(HT, GT, Model(["H1G1"]), [logK])
-    assert np.allclose(sp.g, free_guest_1to1(HT, GT, logK), rtol=1e-10)
+    assert np.allclose(sp.g, free_guest_1to1(HT, GT, logK), rtol=1e-10, atol=0.0)
 
 
 def test_mass_balance_complex_model():
@@ -33,7 +33,7 @@ def test_mass_balance_complex_model():
     GT = np.logspace(-3, -8, 40)
     sp = solve_speciation(HT, GT, m, lb)
     T = sp.C @ m.stoich
-    assert np.allclose(T[:, 0], HT, rtol=1e-10) and np.allclose(T[:, 1], GT, rtol=1e-10)
+    assert np.allclose(T[:, 0], HT, rtol=1e-10, atol=0.0) and np.allclose(T[:, 1], GT, rtol=1e-10, atol=0.0)
 
 
 def test_forward_inverse_roundtrip():
@@ -42,7 +42,7 @@ def test_forward_inverse_roundtrip():
     g = np.logspace(-4, -9, 15)
     HT, GT, _ = totals_from_free(h, g, m, [5, 8])
     sp = solve_speciation(HT, GT, m, [5, 8])
-    assert np.allclose(sp.h, h, rtol=1e-9) and np.allclose(sp.g, g, rtol=1e-9)
+    assert np.allclose(sp.h, h, rtol=1e-9, atol=0.0) and np.allclose(sp.g, g, rtol=1e-9, atol=0.0)
 
 
 def test_zero_totals():

@@ -36,7 +36,7 @@ QUICK = "--quick" in sys.argv
 SCEN = [("S1_1to1", 0.0), ("S4_1to2", 0.0), ("S5_tight_1to1", 0.0), ("S1_1to1", 0.03), ("S4_1to2", 0.03)]
 N_CHEAP = 5 if QUICK else 200
 N_BOOT_REP = 3 if QUICK else 100
-N_NUTS = 3 if QUICK else 30
+N_NUTS = 3 if QUICK else 100          # v1.1.0 (v1.0.0: 30)
 N_EXPL = 2 if QUICK else 6
 F_SD = np.log10(1.03)
 
@@ -64,8 +64,9 @@ def one(scen, conc_sd, rep, do_boot, do_nuts, do_expl):
     t_fit = time.perf_counter() - t0
     add("wald", r.logbeta - 1.96 * r.se[: m.n_complex], r.logbeta + 1.96 * r.se[: m.n_complex], t_fit)
     t0 = time.perf_counter()
-    pr = [profile_ci(r, j)[:2] for j in range(m.n_complex)]
-    add("profile", np.array([p[0] for p in pr]), np.array([p[1] for p in pr]), time.perf_counter() - t0)
+    pr = [profile_ci(r, j) for j in range(m.n_complex)]
+    add("profile", np.array([p.lo for p in pr]), np.array([p.hi for p in pr]), time.perf_counter() - t0,
+        dict(status_lo=np.array([p.status[0] for p in pr]), status_hi=np.array([p.status[1] for p in pr])))
     if do_boot:
         t0 = time.perf_counter()
         b = bootstrap(r, n_boot=200, seed=rep)[:, : m.n_complex]
@@ -82,7 +83,7 @@ def one(scen, conc_sd, rep, do_boot, do_nuts, do_expl):
             lo, hi = po.interval("logbeta")
             dg = diagnostics(po)
             add(f"nuts_{treat}", lo, hi, po.seconds, dict(r_hat=dg["r_hat"], ess=dg["n_eff"],
-                                                          ess_per_s=dg["ess_per_s"]))
+                                                          ess_per_s=dg["ess_per_s"], divergences=dg["divergences"]))
     if do_expl:
         po = sample_posterior(r, "explicit", num_warmup=500, num_samples=500, num_chains=2, seed=rep)
         lo, hi = po.interval("logbeta")
@@ -91,7 +92,7 @@ def one(scen, conc_sd, rep, do_boot, do_nuts, do_expl):
     return rows
 
 
-def aggregate(df):
+def aggregate_v100(df):
     cov = (df.groupby(["scenario", "species", "method"])
              .agg(n=("covered", "size"), coverage=("covered", "mean"), median_width=("width", "median"),
                   median_seconds=("seconds", "median"))
@@ -122,7 +123,9 @@ if __name__ == "__main__":
         print(f"block {b // block} done", flush=True)
     df = pd.concat([pd.read_csv(f) for f in sorted(glob.glob(os.path.join(parts, "part_*.csv")))], ignore_index=True)
     df.to_csv(f"{RESULTS}/bench03_intervals.csv", index=False)
+    from bench_03b_update import aggregate, paired   # Wilson intervals, failure counts, paired widths
     cov = aggregate(df)
     cov.to_csv(f"{RESULTS}/bench03_coverage.csv", index=False)
+    paired(df).to_csv(f"{RESULTS}/bench03_paired.csv", index=False)
     with pd.option_context("display.width", 200, "display.max_rows", 200):
         print(cov.round(4))

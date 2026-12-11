@@ -113,9 +113,12 @@ for k, (sp, st) in cands.items():
     RES["biliverdin_4ch"][k] = fmt(fits[k])
 RES["biliverdin_4ch"]["compare"] = compare_models(list(fits.values()))
 r = fits["1:2"]
-RES["biliverdin_4ch"]["1:2"]["profile95"] = [list(profile_ci(r, j)[:2]) for j in range(2)]
-# NOTE: the 1:2 likelihood is bimodal (an "HG2 only" basin at log beta11 -> -inf is only ~4.3
-# deviance units worse), so NUTS chains started at the optimum report only part of the posterior
+pcs = [profile_ci(r, j) for j in range(2)]
+RES["biliverdin_4ch"]["1:2"]["profile95"] = [[float(p.lo), float(p.hi)] for p in pcs]
+RES["biliverdin_4ch"]["1:2"]["profile95_status"] = [list(p.status) for p in pcs]
+# NOTE: the profile of log beta11 has a plateau ~4.3 deviance units above the optimum on which HG
+# vanishes while its response diverges (beta11 * R_HG finite); HG absent altogether is ~138 units
+# worse.  NUTS from dispersed starts and its prior sensitivity: manuscript scripts rev_bvd4.py.
 po = sample_posterior(r, "marginal", num_warmup=1000, num_samples=2000, num_chains=4, seed=2, bounds=(0.0, 18.0))
 lb = po.draws("logbeta")
 RES["biliverdin_4ch"]["1:2"]["nuts"] = dict(mean=lb.mean(0).round(3).tolist(), sd=lb.std(0).round(3).tolist(),
@@ -139,10 +142,14 @@ RES["biliverdin_full"] = {"n_wavelengths": int(d1.wl.size), "wl_range": [float(d
 spec_c = {"1:1 fixed": (["H1G1"], [], [5.5]), "1:1 shifted": (["H1G1"], ["H1G1"], [5.5, -20.0]),
           "1:2 fixed": (["H1G1", "H1G2"], [], [5.3, 9.7]),
           "1:2 shifted(both)": (["H1G1", "H1G2"], ["H1G1", "H1G2"], [5.8, 8.8, -35.0, 45.0]),
-          "HG_I+HG_II shifted(both)": (["H1G1a", "H1G1b"], ["H1G1a", "H1G1b"], [4.6, 5.9, 49.0, -38.0])}
+          "HG_I+HG_II shifted(both)": (["H1G1a", "H1G1b"], ["H1G1a", "H1G1b"], [4.6, 5.9, 49.0, -38.0]),
+          # identifiable form of HG_I + HG_II: one constant (beta_a + beta_b), two shifting spectral states
+          "1:1 two-state shifted": (["H1G1"], ["H1G1"], [5.97, 2.8, -15.3])}
 for noise in ("iid", "ar1"):
     for k, (sp, sh, st) in spec_c.items():
-        f = fit_spectral(Model(sp), d1, sh, n_basis=10, noise=noise, start=st, n_starts=8, dlam_bounds=(-80, 80))
+        ex = ("H1G1",) if k == "1:1 two-state shifted" else ()
+        f = fit_spectral(Model(sp), d1, sh, n_basis=10, noise=noise, start=st, n_starts=8, dlam_bounds=(-80, 80),
+                         extra_states=ex)
         RES["biliverdin_full"][f"{k} [{noise}]"] = dict(logbeta=f.logbeta.round(4).tolist(),
                                                        dlam=f.dlam.round(2).tolist(), rho=round(f.rho, 4),
                                                        sigma=round(f.sigma, 4), loglik=round(f.loglik, 2), k=f.k,

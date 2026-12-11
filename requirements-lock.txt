@@ -1,0 +1,12 @@
+# Environment used for the v1.1.0 revision analyses (Python 3.13.18, Linux x86-64, 2 cores)
+jax==0.12.1
+jaxlib==0.12.1
+joblib==1.6.0
+matplotlib==3.11.2
+mpmath==1.4.1
+musketeer==1.10.3
+numpy==2.5.3
+numpyro==0.22.0
+pandas==3.0.5
+pytest==9.1.1
+scipy==1.18.1

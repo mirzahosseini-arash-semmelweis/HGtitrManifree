@@ -14,7 +14,7 @@ from .fit import Experiment, FitResult, bootstrap, compare_models, fit, profile_
 from .model import Model, parse_species
 from .speciation import solve_speciation, species_from_free, totals_from_free
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 __all__ = [
     "Model", "parse_species", "Experiment", "FitResult", "fit", "compare_models", "profile_ci", "bootstrap",

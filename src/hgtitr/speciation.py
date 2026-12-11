@@ -76,6 +76,33 @@ class SpeciationResult:
         return self.free[:, 1]
 
 
+def _pair_cross2(S):
+    """(s_j x s_k)^2 for all species pairs (Cauchy-Binet weights of det S^T diag(c) S)."""
+    a, b = S[:, 0], S[:, 1]
+    return (a[:, None] * b[None, :] - a[None, :] * b[:, None]) ** 2
+
+
+def newton_step(c, S, grad):
+    """Newton direction -H^{-1} grad for H = S^T diag(c) S, in a numerically stable form.
+
+    det H and adj(H) grad are both expanded over species (Cauchy-Binet):
+        det H          = 1/2 sum_jk c_j c_k (s_j x s_k)^2           (non-negative terms)
+        (adj H g)_0    = sum_j c_j b_j (b_j g_0 - a_j g_1)
+        (adj H g)_1    = sum_j c_j a_j (a_j g_1 - b_j g_0)
+    instead of H00*H11 - H01^2 and H11*g0 - H01*g1, which cancel catastrophically when
+    one complex dominates (e.g. log K = 18 at 0.1 M).  Concentrations are scaled by
+    max_j c_j so that nothing overflows.
+    """
+    a, b = S[:, 0], S[:, 1]
+    smax = np.max(c, axis=1, keepdims=True)
+    v = c / smax
+    det = 0.5 * np.einsum("nj,jk,nk->n", v, _pair_cross2(S), v)
+    g0, g1 = grad[:, :1], grad[:, 1:]
+    n0 = np.sum(v * b * (b * g0 - a * g1), axis=1)
+    n1 = np.sum(v * a * (a * g1 - b * g0), axis=1)
+    return -np.column_stack([n0, n1]) / (det * smax[:, 0])[:, None]
+
+
 def _potential(x, lnb, S, T):
     expo = np.clip(lnb[None, :] + x @ S.T, -np.inf, _EXP_CLIP)
     c = np.exp(expo)
@@ -90,7 +117,8 @@ def solve_speciation(
     logbeta,
     x0=None,
     tol: float = 1e-12,
-    maxiter: int = 200,
+    maxiter: int = 400,
+    xtol: float = 1e-13,
 ) -> SpeciationResult:
     """Exact free concentrations at given totals (vectorised over points).
 
@@ -101,6 +129,8 @@ def solve_speciation(
     logbeta : array_like, log10 cumulative constants, one per complex.
     x0 : optional (N, 2) warm start for (ln h, ln g).
     tol : relative mass-balance tolerance, max |total_calc/total - 1|.
+    xtol : additionally required size of the last Newton step in ln h, ln g (relative
+        accuracy of the free concentrations); up to three extra Newton steps are taken.
     """
     HT = np.atleast_1d(np.asarray(HT, float))
     GT = np.atleast_1d(np.asarray(GT, float))
@@ -123,22 +153,19 @@ def solve_speciation(
         scale = T.sum(1)
         x = np.log(T) if x0 is None else np.asarray(x0, float)[active].copy()
         F, c = _potential(x, lnb, S, T)
+        polish = np.zeros(T.shape[0], int)
         for it in range(maxiter):
             grad = c @ S - T
             rel = np.max(np.abs(grad) / T, axis=1)
-            todo = rel > tol
+            dx = newton_step(c, S, grad)
+            # converged when the mass balance holds to `tol` AND the Newton step (the error in
+            # ln h, ln g near the solution) is below `xtol`; at most 3 polishing steps per point
+            step = np.max(np.abs(dx), axis=1)
+            polish = np.where(rel <= tol, polish + 1, 0)
+            todo = (rel > tol) | ((step > xtol) & (polish <= 3))
             it_total = it
             if not np.any(todo):
                 break
-            # 2x2 Hessian S^T diag(c) S, solved explicitly
-            a, b = S[:, 0], S[:, 1]
-            H00 = c @ (a * a)
-            H01 = c @ (a * b)
-            H11 = c @ (b * b)
-            det = H00 * H11 - H01 * H01
-            dx0 = -(H11 * grad[:, 0] - H01 * grad[:, 1]) / det
-            dx1 = -(-H01 * grad[:, 0] + H00 * grad[:, 1]) / det
-            dx = np.column_stack([dx0, dx1])
             dx[~todo] = 0.0
             slope = (grad * dx).sum(1)
             alpha = np.ones(T.shape[0])

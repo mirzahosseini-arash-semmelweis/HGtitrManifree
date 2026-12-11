@@ -237,6 +237,7 @@ class FitResult:
     method: str
     starts: list = field(default_factory=list)
     problem: Optional[Problem] = field(default=None, repr=False)
+    bounds: tuple = (-2.0, 18.0)
 
     def summary(self) -> str:
         lines = [f"Model {' + '.join(self.model.species)}  ({self.method}, k={self.k}, n={self.n})"]
@@ -374,7 +375,7 @@ def fit(
     aicc = aic + 2 * k * (k + 1) / max(n - k - 1, 1)
     bic = -2 * ll + k * np.log(n)
     return FitResult(model, theta[:p], theta[p:], se, cov, Rs, sigmas, res, rssw, ll, k, n, aic, aicc, bic,
-                     bool(ok), total_nfev, time.perf_counter() - t0, method, records, prob)
+                     bool(ok), total_nfev, time.perf_counter() - t0, method, records, prob, (lo, hi))
 
 
 # --------------------------------------------------------------------------- #
@@ -390,64 +391,114 @@ def compare_models(results: Sequence[FitResult], criterion: str = "aicc"):
     return rows
 
 
-def profile_ci(result: FitResult, index: int, level: float = 0.95, span: float | None = None, n_grid: int = 0):
-    """Profile-likelihood interval for one parameter (others re-optimised).
+class ProfileCI(tuple):
+    """(lo, hi, grid, deviance, status); ``status`` = (status_lo, status_hi), each one of
+    'bounded' (the deviance crosses the threshold), 'unbounded' (it stays below the threshold
+    up to the parameter bound; the end is then reported as -inf/+inf) or 'failed'
+    (numerical failure of the inner optimisation; the end is NaN)."""
 
-    The interval ends are located by root finding on the profile deviance
-    (chi2_1 threshold), bracketing outwards from the optimum in steps of
-    ~2 Wald SE.  Returns (lo, hi, grid, deviance); grid/deviance are only
-    filled when ``n_grid > 0`` (for plotting).  NaN means the profile does
-    not reach the threshold inside the parameter bounds (non-identifiable
-    direction).
+    def __new__(cls, lo, hi, grid, deviance, status):
+        return super().__new__(cls, (lo, hi, grid, deviance, status))
+
+    lo = property(lambda self: self[0])
+    hi = property(lambda self: self[1])
+    grid = property(lambda self: self[2])
+    deviance = property(lambda self: self[3])
+    status = property(lambda self: self[4])
+
+
+def profile_deviance(result: FitResult, index: int, value: float, warm=None, max_reweight: int = 30):
+    """Profile deviance 2[l(theta_hat) - max_{others} l(theta | theta_index = value)].
+
+    The nuisance parameters (other constants, stock factors) *and* the unknown channel
+    variances are re-optimised at every profile point: the inner problem is solved by
+    iteratively reweighted least squares, sigma_q^2 = RSS_q / N, until the variances
+    converge, which maximises the same concentrated likelihood that defines
+    ``result.loglik``.  Returns (deviance, nuisance_values).
+    """
+    prob = result.problem
+    exps = prob.exps
+    sig_known = [e.sigma is not None for e in exps]
+    theta_hat = np.concatenate([result.logbeta, result.nuisance])
+    free_idx = [i for i in range(len(theta_hat)) if i != index]
+    lo_t = np.concatenate([np.broadcast_to(result.bounds[0], (prob.p,)), np.full(prob.n_nuis, -1.0)])
+    hi_t = np.concatenate([np.broadcast_to(result.bounds[1], (prob.p,)), np.full(prob.n_nuis, 1.0)])
+    starts = [theta_hat[free_idx]] if warm is None else [np.asarray(warm, float), theta_hat[free_idx]]
+    best = None
+    for x0 in starts:
+        th = theta_hat.copy(); th[index] = value
+        x = np.clip(np.asarray(x0, float), lo_t[free_idx] + 1e-9, hi_t[free_idx] - 1e-9) if free_idx else x0
+        sigmas = [s.copy() for s in result.sigmas]
+        for _ in range(max_reweight if not all(sig_known) else 1):
+            if free_idx:
+                def r(tf):
+                    t = th.copy(); t[free_idx] = tf
+                    return prob.resid_varpro(t, sigmas)
+                x = least_squares(r, x, bounds=(lo_t[free_idx], hi_t[free_idx]), method="trf", x_scale="jac").x
+                th[free_idx] = x
+            _, Rs, As = prob.resid_varpro(th, sigmas, return_R=True)
+            res = [e.Y - A @ R for A, R, e in zip(As, Rs, exps)]
+            new = [e.sigma if kn else np.sqrt(np.maximum(np.mean(rr ** 2, axis=0), 1e-300))
+                   for e, rr, kn in zip(exps, res, sig_known)]
+            done = all(np.allclose(a, b, rtol=1e-7) for a, b in zip(new, sigmas))
+            sigmas = new
+            if done:
+                break
+        ll = _gaussian_loglik(res, sigmas, sig_known) - 0.5 * np.sum(prob.nuisance_penalty(th[prob.p:]) ** 2)
+        if best is None or ll > best[0]:
+            best = (ll, th[free_idx].copy())
+    return 2.0 * (result.loglik - best[0]), best[1]
+
+
+def profile_ci(result: FitResult, index: int, level: float = 0.95, span: float | None = None, n_grid: int = 0):
+    """Profile-likelihood interval for one parameter (all others and the noise re-optimised).
+
+    The ends are located by root finding on the profile deviance (chi2_1 threshold),
+    bracketing outwards from the optimum in geometrically growing steps until the
+    deviance crosses the threshold or the parameter bound is reached.  An end that is
+    not reached inside the bounds is returned as -inf/+inf with status 'unbounded';
+    a numerical failure is returned as NaN with status 'failed' (see ProfileCI).
     """
     from scipy.optimize import brentq
 
-    prob = result.problem
-    exps = prob.exps
     target = chi2.ppf(level, 1)
     theta_hat = np.concatenate([result.logbeta, result.nuisance])
-    sig_known = [e.sigma is not None for e in exps]
-    free_idx = [i for i in range(len(theta_hat)) if i != index]
-    warm = {"x": theta_hat[free_idx].copy()}
-
-    def dev(v):
-        th = theta_hat.copy(); th[index] = v
-        if free_idx:
-            def r(tf):
-                t = th.copy(); t[free_idx] = tf
-                return prob.resid_varpro(t, result.sigmas)
-            sol = least_squares(r, warm["x"], method="trf", x_scale="jac")
-            th[free_idx] = sol.x
-        _, Rs, As = prob.resid_varpro(th, result.sigmas, return_R=True)
-        res = [e.Y - A @ R for A, R, e in zip(As, Rs, exps)]
-        ll = _gaussian_loglik(res, result.sigmas, sig_known) - 0.5 * np.sum(prob.nuisance_penalty(th[prob.p:]) ** 2)
-        return 2 * (result.loglik - ll)
-
+    p = result.problem.p
+    bnd_lo = float(np.broadcast_to(result.bounds[0], (p,))[index]) if index < p else -1.0
+    bnd_hi = float(np.broadcast_to(result.bounds[1], (p,))[index]) if index < p else 1.0
     se = result.se[index] if np.isfinite(result.se[index]) and result.se[index] > 0 else 0.1
-    step = 2.0 * se if span is None else span / 4
-    ends = []
-    for sgn in (-1.0, 1.0):
-        warm["x"] = theta_hat[free_idx].copy()
-        a, fa = theta_hat[index], -target
-        end = np.nan
-        for _ in range(12):
-            b = a + sgn * step
-            try:
-                fb = dev(b) - target
-            except (RuntimeError, FloatingPointError, np.linalg.LinAlgError):
-                break
-            if fb > 0:
-                end = brentq(lambda v: dev(v) - target, min(a, b), max(a, b), xtol=1e-4 * se)
-                break
-            a, fa = b, fb
-            step *= 1.6
-        ends.append(end)
+    ends, status = [], []
+    for sgn, bound in ((-1.0, bnd_lo), (1.0, bnd_hi)):
+        step = 2.0 * se if span is None else span / 4
+        a, warm = theta_hat[index], None
+        end, st = np.nan, "failed"
+        try:
+            while True:
+                b = a + sgn * step
+                at_bound = (b <= bound) if sgn < 0 else (b >= bound)
+                if at_bound:
+                    b = bound
+                fb, xb = profile_deviance(result, index, b, warm)
+                if fb > target:
+                    end = brentq(lambda v: profile_deviance(result, index, v, warm)[0] - target,
+                                 min(a, b), max(a, b), xtol=1e-4 * se)
+                    st = "bounded"
+                    break
+                if at_bound:
+                    end, st = sgn * np.inf, "unbounded"
+                    break
+                a, warm = b, xb
+                step *= 1.6
+        except (RuntimeError, FloatingPointError, np.linalg.LinAlgError, ValueError):
+            end, st = np.nan, "failed"
+        ends.append(end); status.append(st)
     grid = dv = None
     if n_grid:
-        w = 1.5 * np.nanmax(np.abs(np.array(ends) - theta_hat[index])) if np.any(np.isfinite(ends)) else 1.0
+        fin = [abs(e - theta_hat[index]) for e in ends if np.isfinite(e)]
+        w = 1.5 * max(fin) if fin else 1.0
         grid = theta_hat[index] + np.linspace(-w, w, n_grid)
-        dv = np.array([dev(v) for v in grid])
-    return ends[0], ends[1], grid, dv
+        dv = np.array([profile_deviance(result, index, v)[0] for v in grid])
+    return ProfileCI(ends[0], ends[1], grid, dv, tuple(status))
 
 
 def bootstrap(result: FitResult, n_boot: int = 200, seed: int = 0, kind: str = "residual"):
